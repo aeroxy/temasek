@@ -29,6 +29,9 @@
   "triggers": {
     "onAppInstall": "/internal/on/app/install"
   },
+  "marketingAssets": {
+    "icon": "marketing/icon.png"
+  },
   "scripts": {
     "dev": "npm run watch",
     "build": "npm run build"
