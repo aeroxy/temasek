@@ -32,5 +32,8 @@
   "scripts": {
     "dev": "npm run watch",
     "build": "npm run build"
+  },
+  "dev": {
+    "subreddit": "temasek_game_dev"
   }
 }
