@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Temasek: New Horizons — Lion of the Straits</title>
+<link rel="stylesheet" href="game.css">
+<link rel="modulepreload" href="game.js">
+</head>
+<body>
+<div id="app">
+  <audio id="bgm" src="audio/bgm-main.mp3" loop preload="auto"></audio>
+  <canvas id="game" tabindex="0" aria-label="Temasek pixel art sailing world. Use WASD or Arrow keys to sail, Space to fire cannons, E to enter ports or inspect discoveries, P to pause."></canvas>
+
+  <div id="toasts" aria-live="polite"></div>
+
+  <!-- HUD -->
+  <div id="hud" hidden>
+    <div class="hud-top">
+      <div class="px-box hud-tl">
+        <canvas id="hudPortrait" class="portrait-mini" width="32" height="32"></canvas>
+        <div class="cap-meta">
+          <div class="cap-name"><span id="hudCapName">Capt. Kandar</span> <span id="hudShipName" style="color:#9fc0e6;font-size:9px">Sri Temasek</span></div>
+          <div class="cap-sub" id="hudRank">Scout of Temasek</div>
+          <div class="cap-nums">
+            <span class="c-gold">G:<b id="hudGold">250</b></span>
+            <span class="c-fame">FAME:<b id="hudFame">10</b></span>
+            <span class="c-day">DAY <b id="hudDay">1</b></span>
+          </div>
+        </div>
+        <div class="wind-box" title="Monsoon Wind Direction">
+          <canvas id="windCanvas" width="36" height="36"></canvas>
+          <div class="wind-txt" id="hudWind">NE</div>
+        </div>
+      </div>
+
+      <div class="hud-tr">
+        <div class="px-box hud-bars">
+          <div class="bar-item">
+            <div class="bar-lbl"><span>HULL</span><span id="hudHullTxt">100</span></div>
+            <div class="bar-track"><div class="bar-fill bar-hull" id="hudHullBar" style="width:100%"></div></div>
+          </div>
+          <div class="bar-item">
+            <div class="bar-lbl"><span>FOOD</span><span id="hudFoodTxt">100</span></div>
+            <div class="bar-track"><div class="bar-fill bar-food" id="hudFoodBar" style="width:100%"></div></div>
+          </div>
+          <div class="bar-item">
+            <div class="bar-lbl"><span>WATER</span><span id="hudWaterTxt">100</span></div>
+            <div class="bar-track"><div class="bar-fill bar-water" id="hudWaterBar" style="width:100%"></div></div>
+          </div>
+          <div class="bar-item">
+            <div class="bar-lbl"><span>HOLD</span><span id="hudCargoTxt">0/28</span></div>
+            <div class="bar-track"><div class="bar-fill bar-cargo" id="hudCargoBar" style="width:0%"></div></div>
+          </div>
+        </div>
+        <div class="hud-btns">
+          <button id="logBtn" title="Captain's Logbook (L)">LOG</button>
+          <button id="bgmBtn" class="btn-icon btn-gold" title="Toggle Music (B)" aria-label="Toggle Background Music">♫</button>
+          <button id="soundBtn" class="btn-icon" title="Toggle SFX (M)" aria-label="Toggle Sound Effects">♪</button>
+          <button id="fsBtn" class="btn-icon" title="Fullscreen (F)" aria-label="Toggle Fullscreen">⛶</button>
+          <button id="pauseBtn" title="Pause Game (P)">PAUSE</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="hud-foot">
+      <div class="action-bar" id="actionBar" hidden>
+        <button class="btn-gold" id="actionBtn">[E] Enter Port</button>
+      </div>
+
+      <div class="hud-bottom">
+        <div class="hud-bl">
+          <button class="quest-banner" id="questBanner" aria-label="Open Captain's Logbook">
+            <div class="quest-ch" id="hudChapter">CHAPTER I · WHISPERS IN THE STRAIT</div>
+            <div class="quest-obj" id="hudObjective">Dock at Temasek Harbour and speak to Bendahara Demang.</div>
+          </button>
+          <div class="controls-hint">WASD/CLICK SEA: Sail · TAP ENEMY: Orbit · AUTO-GUNS + BROADSIDE CRIT · SPC: Volley · G: Auto · E: Dock</div>
+        </div>
+
+        <div class="hud-br">
+          <div class="combat-fabs">
+            <button class="btn-gold fire-fab" id="autoGunBtn" title="Toggle Auto-Gunners (G)">AUTO: ON</button>
+            <button class="btn-red fire-fab" id="fireBtn" title="Manual Broadside Volley (Space)">VOLLEY</button>
+          </div>
+          <div class="px-box mini-wrap">
+            <canvas id="minimap" width="168" height="118"></canvas>
+            <div class="mini-lbl" id="miniTime">NOON</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TITLE OVERLAY -->
+  <div id="titleOverlay" class="overlay">
+    <div class="px-box title-card">
+      <div class="title-eyebrow">14TH CENTURY · STRAIT OF MELAKA · FANTASY CHRONICLE</div>
+      <h1 class="title-h1">TEMASEK: NEW HORIZONS</h1>
+      <p class="title-sub">A 16-bit voyage of trade, discovery, and sea-magic in the ancient Sea Town before the Golden Lion crowned it <b>Singapura</b>.</p>
+      <div class="cast-prompt">CHOOSE YOUR CAPTAIN</div>
+      <div class="cast-strip" id="titleCast" role="group" aria-label="Choose your captain"></div>
+      <div class="title-actions">
+        <button class="btn-gold" id="newGameBtn">★ NEW VOYAGE</button>
+        <button id="continueBtn" hidden>▶ CONTINUE VOYAGE</button>
+        <button id="titleBgmBtn" class="btn-gold" title="Toggle Music (B)">♫ MUSIC: ON</button>
+        <button id="titleFsBtn">⛶ FULLSCREEN</button>
+      </div>
+      <div class="title-keys">
+        WASD / ARROWS or DRAG SEA to sail · TAP ENEMY to orbit &amp; broadside<br>
+        AUTO-GUNNERS fire in range (turn sideways for CRIT!) · E dock · B music · P pause
+      </div>
+    </div>
+  </div>
+
+  <!-- PAUSE OVERLAY -->
+  <div id="pauseOverlay" class="overlay" hidden role="dialog" aria-modal="true" aria-labelledby="pauseHeading">
+    <div class="px-box pause-card">
+      <h2 id="pauseHeading">VOYAGE PAUSED</h2>
+      <p id="pauseSummary">Captain Kandar awaits your orders.</p>
+      <div class="pause-actions">
+        <button class="btn-gold" id="resumeBtn">▶ RESUME VOYAGE</button>
+        <button id="pauseBgmBtn" class="btn-gold" title="Toggle Music (B)">♫ MUSIC: ON</button>
+        <button id="pauseLogBtn">OPEN LOGBOOK</button>
+        <button id="pauseSaveBtn">SAVE VOYAGE</button>
+        <button id="pauseFsBtn">⛶ TOGGLE FULLSCREEN</button>
+        <button class="btn-red" id="pauseTitleBtn">RETURN TO TITLE</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- STORY DIALOG OVERLAY -->
+  <div id="dialogOverlay" class="overlay" hidden role="dialog" aria-modal="true" aria-labelledby="dlgSpeaker">
+    <div class="px-box dlg-box">
+      <div class="dlg-portrait-wrap">
+        <canvas id="dlgPortrait" class="dlg-portrait" width="32" height="32"></canvas>
+        <div class="dlg-role" id="dlgRole">CAPTAIN</div>
+      </div>
+      <div>
+        <div class="dlg-speaker">
+          <span id="dlgSpeaker">Captain Kandar</span>
+          <span class="dlg-step" id="dlgStep">1 / 3</span>
+        </div>
+        <p class="dlg-text" id="dlgText"></p>
+        <div class="dlg-foot">
+          <span class="dlg-step">SPACE / ENTER / CLICK TO CONTINUE</span>
+          <div style="display:flex;gap:8px">
+            <button id="dlgSkipBtn">SKIP</button>
+            <button class="btn-gold" id="dlgNextBtn">NEXT ▶</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PORT OVERLAY -->
+  <div id="portOverlay" class="overlay" hidden role="dialog" aria-modal="true" aria-labelledby="portName">
+    <div class="px-box port-window">
+      <div class="port-header">
+        <div class="port-title-grp">
+          <canvas id="portScene" width="56" height="28"></canvas>
+          <div>
+            <h2 class="port-name" id="portName">Temasek Harbour</h2>
+            <p class="port-sub" id="portSub">Danmaxi — Royal Quay of the Sea Town</p>
+          </div>
+        </div>
+        <div class="port-stats">
+          <span class="c-gold">GOLD: <b id="pGold">250</b></span>
+          <span class="c-fame">FAME: <b id="pFame">10</b></span>
+          <span>HOLD: <b id="pCargo">0/28</b></span>
+          <span>HULL: <b id="pHull">100/100</b></span>
+        </div>
+      </div>
+      <div class="port-tabs" role="tablist" id="portTabs">
+        <button class="port-tab" role="tab" data-tab="palace" aria-selected="true">HALL</button>
+        <button class="port-tab" role="tab" data-tab="market" aria-selected="false">MARKET</button>
+        <button class="port-tab" role="tab" data-tab="tavern" aria-selected="false">TAVERN</button>
+        <button class="port-tab" role="tab" data-tab="shipyard" aria-selected="false">SHIPYARD</button>
+      </div>
+      <div class="port-body" id="portBody"></div>
+      <div class="port-footer">
+        <span style="font-size:18px;color:#b8c7e0" id="portFooterHint">Press ESC or click Set Sail to depart harbour.</span>
+        <button class="btn-gold" id="undockBtn">⛵ SET SAIL (UNDOCK)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- LOGBOOK OVERLAY -->
+  <div id="logOverlay" class="overlay" hidden role="dialog" aria-modal="true" aria-labelledby="logHeading">
+    <div class="px-box log-window">
+      <div class="port-header">
+        <div>
+          <h2 class="port-name" id="logHeading">CAPTAIN'S LOGBOOK</h2>
+          <p class="port-sub">Chronicles of Captain Kandar · <span id="logShipInfo">Sri Temasek</span></p>
+        </div>
+        <button id="logCloseBtn">CLOSE [ESC]</button>
+      </div>
+      <div class="port-tabs" role="tablist" id="logTabs">
+        <button class="port-tab" role="tab" data-ltab="story" aria-selected="true" id="logStoryTab">STORY &amp; RELICS</button>
+        <button class="port-tab" role="tab" data-ltab="discoveries" aria-selected="false">DISCOVERIES</button>
+        <button class="port-tab" role="tab" data-ltab="prices" aria-selected="false">TRADE LEDGER</button>
+      </div>
+      <div class="port-body" id="logBody"></div>
+    </div>
+  </div>
+
+  <!-- VICTORY OVERLAY -->
+  <div id="victoryOverlay" class="overlay" hidden role="dialog" aria-modal="true" aria-labelledby="vicHeading">
+    <div class="px-box title-card">
+      <div class="title-eyebrow">CHRONICLE COMPLETE · SINGAPURA AWAKENS</div>
+      <canvas id="victoryPortrait" class="dlg-portrait" width="32" height="32" style="width:96px;height:96px"></canvas>
+      <h2 class="title-h1" id="vicHeading">LAKSAMANA OF SINGAPURA</h2>
+      <p class="title-sub" id="vicText">Over Bukit Larangan, the Golden Singa roars across the Strait of Melaka. Temasek enters legend as Singapura, the Lion City — and Captain Kandar's name is written beside Wang Dayuan's chronicles.</p>
+      <div class="cast-strip" id="vicStats"></div>
+      <div class="title-actions">
+        <button class="btn-gold" id="vicContinueBtn">KEEP SAILING THE STRAITS</button>
+        <button id="vicNewBtn">NEW VOYAGE</button>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="game.js" type="module"></script>
+</body>
+</html>
