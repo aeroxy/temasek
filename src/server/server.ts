@@ -97,10 +97,13 @@ async function routeMenuNewPost(): Promise<UiResponse> {
 }
 
 async function routeAppInstall(): Promise<TriggerResponse> {
-  // A redelivered install trigger finds the count above 1 and posts nothing. It expires so a
-  // later reinstall posts again.
-  if ((await redis.incrBy(installPostKey, 1)) > 1) return {}
-  await redis.expire(installPostKey, 600)
+  // One SET NX with an expiry, so the lock can't outlive it: a redelivered install trigger finds
+  // the lock and posts nothing, and a later reinstall posts again. Redis answers '' when NX skips.
+  const locked = await redis.set(installPostKey, '1', {
+    nx: true,
+    expiration: new Date(Date.now() + 10 * 60_000),
+  })
+  if (!locked) return {}
   try {
     await reddit.submitCustomPost({title: postTitle})
   } catch (err) {

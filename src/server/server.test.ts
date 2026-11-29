@@ -28,11 +28,10 @@ let failNextPost: boolean
 const posts: string[] = []
 const postURL = 'https://www.reddit.com/r/test/comments/abc/'
 const redisValues = new Map<string, string>()
+const redisExpiries = new Map<string, Date>()
 const originals = {
   get: redis.get.bind(redis),
   set: redis.set.bind(redis),
-  incrBy: redis.incrBy.bind(redis),
-  expire: redis.expire.bind(redis),
   del: redis.del.bind(redis),
   getCurrentUser: reddit.getCurrentUser.bind(reddit),
   submitCustomPost: reddit.submitCustomPost.bind(reddit),
@@ -40,16 +39,13 @@ const originals = {
 
 before(async () => {
   redis.get = async key => redisValues.get(key)
-  redis.set = async (key, value) => {
+  // Like Devvit's own RedisMock: '' when NX finds the key, 'OK' when set.
+  redis.set = async (key, value, options) => {
+    if (options?.nx && redisValues.has(key)) return ''
     redisValues.set(key, value)
+    if (options?.expiration) redisExpiries.set(key, options.expiration)
     return 'OK'
   }
-  redis.incrBy = async (key, value) => {
-    const n = Number(redisValues.get(key) ?? 0) + value
-    redisValues.set(key, `${n}`)
-    return n
-  }
-  redis.expire = async () => {}
   redis.del = async (...keys) => {
     for (const key of keys) redisValues.delete(key)
   }
@@ -91,8 +87,6 @@ after(async () => {
   Object.assign(redis, {
     get: originals.get,
     set: originals.set,
-    incrBy: originals.incrBy,
-    expire: originals.expire,
     del: originals.del,
   })
   reddit.getCurrentUser = originals.getCurrentUser
@@ -105,6 +99,7 @@ after(async () => {
 
 beforeEach(() => {
   redisValues.clear()
+  redisExpiries.clear()
   posts.length = 0
   userId = 't2_123'
   modPerms = []
@@ -243,6 +238,15 @@ test('install posts once, and again after a failed try', async t => {
   assert.equal((await callInternal(Endpoint.OnAppInstall)).status, 200)
   assert.equal((await callInternal(Endpoint.OnAppInstall)).status, 200)
   assert.deepEqual(posts, ['Temasek: New Horizons'])
+})
+
+test('the install lock is set with its expiry in one step', async () => {
+  await callInternal(Endpoint.OnAppInstall)
+  assert.equal(redisExpiries.size, 1)
+  const [key, expiry] = [...redisExpiries][0] ?? []
+  assert.ok(redisValues.has(key ?? ''))
+  const minutes = ((expiry?.getTime() ?? 0) - Date.now()) / 60_000
+  assert.ok(minutes > 9 && minutes <= 10, `expires in ${minutes} min`)
 })
 
 test('wrong method', async () => {
