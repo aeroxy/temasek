@@ -2,7 +2,15 @@ import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
 import type {AddressInfo, Server} from 'node:net'
 import {after, before, beforeEach, test} from 'node:test'
-import {type Context, redis, runWithContext} from '@devvit/web/server'
+import {
+  type Context,
+  type Post,
+  reddit,
+  redis,
+  runWithContext,
+  type User,
+} from '@devvit/web/server'
+import type {UiResponse} from '@devvit/web/shared'
 import {
   Endpoint,
   type ErrorRsp,
@@ -15,9 +23,20 @@ import {maxSaveBytes, onReq} from './server.ts'
 let server: Server
 let serverURL: string
 let userId: string | undefined
+let modPerms: string[]
+let failNextPost: boolean
+const posts: string[] = []
+const postURL = 'https://www.reddit.com/r/test/comments/abc/'
 const redisValues = new Map<string, string>()
-const redisGet = redis.get.bind(redis)
-const redisSet = redis.set.bind(redis)
+const originals = {
+  get: redis.get.bind(redis),
+  set: redis.set.bind(redis),
+  incrBy: redis.incrBy.bind(redis),
+  expire: redis.expire.bind(redis),
+  del: redis.del.bind(redis),
+  getCurrentUser: reddit.getCurrentUser.bind(reddit),
+  submitCustomPost: reddit.submitCustomPost.bind(reddit),
+}
 
 before(async () => {
   redis.get = async key => redisValues.get(key)
@@ -25,12 +44,36 @@ before(async () => {
     redisValues.set(key, value)
     return 'OK'
   }
+  redis.incrBy = async (key, value) => {
+    const n = Number(redisValues.get(key) ?? 0) + value
+    redisValues.set(key, `${n}`)
+    return n
+  }
+  redis.expire = async () => {}
+  redis.del = async (...keys) => {
+    for (const key of keys) redisValues.delete(key)
+  }
+  reddit.getCurrentUser = async () =>
+    userId
+      ? ({
+          getModPermissionsForSubreddit: async () => modPerms,
+        } as unknown as User)
+      : undefined
+  reddit.submitCustomPost = async ({title}) => {
+    if (failNextPost) {
+      failNextPost = false
+      throw Error('reddit is down')
+    }
+    posts.push(title)
+    return {id: 't3_abc', url: postURL} as unknown as Post
+  }
 
   server = createServer(async (req, rsp) => {
     await runWithContext(
       {
         appName: 'temasek',
         postId: 't3_123',
+        subredditName: 'test',
         userId,
         username: userId && 'username',
       } as unknown as Context,
@@ -45,8 +88,15 @@ before(async () => {
 })
 
 after(async () => {
-  redis.get = redisGet
-  redis.set = redisSet
+  Object.assign(redis, {
+    get: originals.get,
+    set: originals.set,
+    incrBy: originals.incrBy,
+    expire: originals.expire,
+    del: originals.del,
+  })
+  reddit.getCurrentUser = originals.getCurrentUser
+  reddit.submitCustomPost = originals.submitCustomPost
   if (!server.listening) return
   await new Promise<void>((resolve, reject) => {
     server.close(err => (err ? reject(err) : resolve()))
@@ -55,7 +105,10 @@ after(async () => {
 
 beforeEach(() => {
   redisValues.clear()
+  posts.length = 0
   userId = 't2_123'
+  modPerms = []
+  failNextPost = false
 })
 
 const voyage = JSON.stringify({gold: 250, x: 1200, y: 900, day: 3})
@@ -75,6 +128,15 @@ function postSave(body: string): Promise<Response> {
 function saveBody(save: string): string {
   const req: PostSaveReq = {save}
   return JSON.stringify(req)
+}
+
+/** A platform call: menu actions and triggers POST JSON to /internal/. */
+function callInternal(path: string): Promise<Response> {
+  return fetch(`${serverURL}${path}`, {
+    body: '{}',
+    headers: {'Content-Type': 'application/json'},
+    method: 'POST',
+  })
 }
 
 test('no save yet', async () => {
@@ -133,6 +195,54 @@ test('rejects oversized saves', async () => {
   const rsp = await postSave(saveBody(big))
   assert.equal(rsp.status, 413)
   assert.equal(redisValues.size, 0)
+})
+
+test('rejects oversized saves sent without a length', async () => {
+  const big = JSON.stringify({gold: 1, x: 1, pad: 'x'.repeat(maxSaveBytes)})
+  const bytes = new TextEncoder().encode(saveBody(big))
+  const body = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(bytes)
+      ctrl.close()
+    },
+  })
+  const rsp = await fetch(`${serverURL}${Endpoint.Save}`, {
+    body,
+    duplex: 'half',
+    headers: {'Content-Type': 'application/json'},
+    method: 'POST',
+  } as RequestInit)
+  assert.equal(rsp.status, 413)
+  assert.equal(redisValues.size, 0)
+})
+
+test('menu posts for moderators', async () => {
+  modPerms = ['all']
+  const rsp = await callInternal(Endpoint.OnMenuNewPost)
+  assert.equal(rsp.status, 200)
+  assert.equal(((await rsp.json()) as UiResponse).navigateTo, postURL)
+  assert.deepEqual(posts, ['Temasek: New Horizons'])
+})
+
+test('menu refuses everyone else', async () => {
+  for (const user of ['t2_123', undefined]) {
+    userId = user
+    const rsp = await callInternal(Endpoint.OnMenuNewPost)
+    assert.deepEqual<UiResponse>(await rsp.json(), {
+      showToast: 'Only moderators can create game posts.',
+    })
+  }
+  assert.deepEqual(posts, [])
+})
+
+test('install posts once, and again after a failed try', async t => {
+  t.mock.method(console, 'error', () => {})
+  failNextPost = true
+  assert.equal((await callInternal(Endpoint.OnAppInstall)).status, 500)
+  assert.deepEqual(posts, [])
+  assert.equal((await callInternal(Endpoint.OnAppInstall)).status, 200)
+  assert.equal((await callInternal(Endpoint.OnAppInstall)).status, 200)
+  assert.deepEqual(posts, ['Temasek: New Horizons'])
 })
 
 test('wrong method', async () => {
