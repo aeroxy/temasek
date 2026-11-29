@@ -18,7 +18,7 @@
  * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
-import { fetchSave, postSave } from './save.ts';
+import { createSaveSlot } from './save.ts';
 import { createFrame, clearFrame, createFx, composite, PAL }
   from './vendor/pixelfx/core/index.js';
 import * as muzzleShotgun from './vendor/pixelfx/fx/projectiles/muzzle-shotgun.js';
@@ -1322,6 +1322,8 @@ function createFreshState(captainId = selectedCaptainId) {
 function curShip() { return SHIP_CLASSES[state.shipIdx]; }
 function cargoUsed() { return GOODS.reduce((s, g) => s + (state.cargo[g.id] || 0), 0); }
 function relicCount() { return (state.relics.conch ? 1 : 0) + (state.relics.seal ? 1 : 0) + (state.relics.pearl ? 1 : 0); }
+// state.discoveries spans every sea sailed, so count only this chart's against its total.
+function chartedHere() { return DISCOVERIES.filter(d => state.discoveries[d.id]).length; }
 function captainRank() {
   if (state.storyStep >= 4) return curCampaign().rank;
   if (state.fame >= 150) return 'Grand Navigator';
@@ -1651,7 +1653,7 @@ const CAMPAIGNS = {
     name: 'THE SPICE LEDGER', rank: 'Factor of the Straits',
     goal: 'Win the royal spice monopoly for House Melur',
     relics: {
-      conch: { name: 'Guild Ledger of Temasek', where: 'Temasek Harbour (Master Lin)', desc: 'The old factor’s ledger proves your house’s right to trade.' },
+      conch: { name: 'Guild Ledger of Temasek', where: 'Batu Berlayar (Master Lin)', desc: 'The old factor’s ledger proves your house’s right to trade.' },
       seal:  { name: 'Nutmeg Charter', where: 'Bukit Larangan — deliver 12 Nutmeg', desc: 'A royal charter sealed over a gift of Moluccan nutmeg.' },
       pearl: { name: 'Silk Bond of Tanjong Rhu', where: 'Tanjong Rhu Cove — deliver 10 Silk', desc: 'A corsair-quartermaster’s signed bond, bought with Quanzhou silk.' },
     },
@@ -1659,11 +1661,11 @@ const CAMPAIGNS = {
     chapters: [
       () => ({ ch: 'CHAPTER I · THE FAMILY DEBT', obj: 'Enter Temasek Harbour and claim House Melur’s guild commission from Master Lin.' }),
       s => ({ ch: 'CHAPTER II · THREE CONTRACTS', obj: needList(s, [
-        { got: s.relics.conch,  text: 'collect the Guild Ledger at Temasek Harbour' },
+        { got: s.relics.conch,  text: 'collect the Guild Ledger at Batu Berlayar' },
         { got: s.relics.seal,   text: 'deliver 12 Nutmeg to Bukit Larangan' },
         { got: s.relics.pearl,  text: 'deliver 10 Silk to Tanjong Rhu Cove' },
       ]).length ? `Complete the contracts: ${needList(s, [
-        { got: s.relics.conch,  text: 'Guild Ledger (Harbour)' },
+        { got: s.relics.conch,  text: 'Guild Ledger (Batu Berlayar)' },
         { got: s.relics.seal,   text: '12 Nutmeg → Larangan' },
         { got: s.relics.pearl,  text: '10 Silk → Tanjong Rhu' },
       ]).join(' · ')}` : 'All three contracts signed! Return to Temasek Harbour.' }),
@@ -1842,44 +1844,25 @@ SCRIPTS.arc3Finale = [
   { who: 'player',  text: 'Three seas, two Lions, one endless horizon — let the Daoyi Zhilüe endure for seven hundred years!' },
 ];
 
-/* Saves live on the app's server, one per Reddit player. Where the server can't keep them
-   (outside Reddit, or a logged-out player) they go to localStorage, which Reddit clears on
-   every app update. */
-let savedRaw = null;     // the saved voyage as JSON, as localStorage held it before
-let serverSaves = false; // whether the server answered for this player
+/* Saves live on the app's server, one per Reddit player (see save.ts for when they don't). */
+const saveSlot = createSaveSlot(SAVE_KEY);
+let savedRaw = null; // the saved voyage as JSON, as localStorage held it before
 
 function initSaves() {
-  fetchSave().then(save => {
-    if (save !== undefined) {
-      serverSaves = true;
-      savedRaw = save;
-    } else {
-      try { savedRaw = localStorage.getItem(SAVE_KEY); } catch (_) {}
-    }
+  saveSlot.load().then(raw => {
+    savedRaw ??= raw; // a voyage saved while this loaded is newer
     $('#continueBtn').hidden = !loadSavedGame();
-  });
+  }, () => toast('COULD NOT LOAD YOUR SAVED VOYAGE. RELOAD TO TRY AGAIN.'));
 }
 
 function saveGame() {
   const raw = JSON.stringify(state);
-  const stored = serverSaves ? postSave(raw) : Promise.resolve(saveLocally(raw));
-  stored.then(ok => {
-    if (!ok) {
-      toast(serverSaves ? 'SAVE FAILED. PLEASE TRY AGAIN.' : 'UNABLE TO SAVE IN THIS BROWSER.');
-      return;
-    }
+  saveSlot.save(raw).then(() => {
     savedRaw = raw;
+    $('#continueBtn').hidden = !loadSavedGame();
     toast('VOYAGE SAVED TO LOGBOOK!');
     sfx('coin');
-  });
-}
-function saveLocally(raw) {
-  try {
-    localStorage.setItem(SAVE_KEY, raw);
-    return true;
-  } catch (_) {
-    return false;
-  }
+  }, () => toast('SAVE FAILED. PLEASE TRY AGAIN.'));
 }
 function loadSavedGame() {
   try {
@@ -2057,7 +2040,7 @@ function initEntities() {
   npcs.length = 0; shots.length = 0; particles.length = 0; floatTexts.length = 0; crates.length = 0; creatures.length = 0;
   seaFxSet.clear(); topFxSet.clear(); uiFxSet.clear(); discoveryStarMap.clear(); rainRings.length = 0;
   squallTimer = 46; isSquall = false; squallAlpha = 0; hitFreeze = 0;
-  combatTarget = null; nearestHostile = null;
+  combatTarget = null; nearestHostile = null; waypoint = null;
   wiraTaunted = false;
 
   // 1. Active Region Sea Landmarks (Temasek: Long Ya Men & Pancur Larangan | Taiwan: Black Ditch & Mount Dazhi Falls)
@@ -2596,7 +2579,7 @@ function updateSimulation(dt) {
           state.hull = Math.round(curMaxHull() * 0.55);
           state.gold = Math.max(0, state.gold - 40);
           state.x = hb.leaveX; state.y = hb.leaveY + 14; state.v = 0; waypoint = null;
-          toast('HULL BREACHED! ORANG LAUT TOWED YOU TO TEMASEK HARBOUR (-40G).');
+          toast(`HULL BREACHED! ORANG LAUT TOWED YOU TO ${hb.name.toUpperCase()} (-40G).`);
         }
       }
     }
@@ -2615,7 +2598,8 @@ function updateSimulation(dt) {
       sfx('coin');
       crates.splice(i, 1);
     } else if (cr.life <= 0) {
-      if (cr.coinFx) cr.coinFx.stop();
+      // Flag it too: stepFxSet only steps an offscreen loop once it's _stopped.
+      if (cr.coinFx) { cr.coinFx._stopped = true; cr.coinFx.stop(); }
       crates.splice(i, 1);
     }
   }
@@ -3022,6 +3006,9 @@ function setMode(next) {
   $('#portOverlay').hidden = (mode !== 'port');
   $('#logOverlay').hidden = (mode !== 'logbook');
   $('#victoryOverlay').hidden = (mode !== 'victory');
+  // aria-modal alone doesn't stop Tab from reaching the HUD behind an open overlay.
+  $('#hud').inert = (mode !== 'playing');
+  canvas.inert = (mode !== 'playing');
 
   if (mode === 'playing') {
     keys.clear();
@@ -3029,11 +3016,17 @@ function setMode(next) {
   } else if (mode === 'paused') {
     keys.clear();
     const objectiveWord = state.captainId === 'melur' ? 'Contracts' : state.captainId === 'wang' ? 'Charts' : state.captainId === 'wira' ? 'Proofs' : 'Relics';
-    $('#pauseSummary').textContent = `Day ${state.day} · ${state.gold} Gold · ${relicCount()}/3 ${objectiveWord} · ${Object.keys(state.discoveries).length}/${DISCOVERIES.length} Discoveries`;
+    $('#pauseSummary').textContent = `Day ${state.day} · ${state.gold} Gold · ${relicCount()}/3 ${objectiveWord} · ${chartedHere()}/${DISCOVERIES.length} Discoveries`;
     $('#resumeBtn').focus();
   } else if (mode === 'dialog') {
     keys.clear();
     $('#dlgNextBtn').focus();
+  } else if (mode === 'port') {
+    $(`#portTabs [data-tab="${portTab}"]`).focus();
+  } else if (mode === 'logbook') {
+    $('#logCloseBtn').focus();
+  } else if (mode === 'victory') {
+    $('#vicContinueBtn').focus();
   }
   syncHUD();
 }
@@ -3223,6 +3216,7 @@ function renderPortView() {
 
   for (const btn of $$('#portTabs .port-tab')) {
     btn.setAttribute('aria-selected', btn.dataset.tab === portTab ? 'true' : 'false');
+    btn.tabIndex = btn.dataset.tab === portTab ? 0 : -1;
     if (btn.dataset.tab === 'palace') {
       btn.textContent = portHasStoryAction(p) ? '★ HALL' : 'HALL';
     }
@@ -3449,7 +3443,10 @@ function palaceMelur(p, cap) {
       h += npcCard('wang', 'Master Lin — Quanzhou Factor',
         `${cap.fullName}! Your father’s guild ledger sits in my strongbox — and your family’s debts with it. The crown wants a trusted spice factor.`,
         '<button class="btn-gold" data-pact="melurBrief">★ CLAIM THE GUILD COMMISSION</button>', 'Master Lin');
-    } else if (state.storyStep >= 3 && relicCount() === 3) {
+    } else if (state.storyStep >= 4) {
+      h += npcCard('demang', 'Bendahara Demang',
+        'The spice monopoly is yours, Factor. Every chest that leaves this harbour carries the mark of House Melur.');
+    } else if (state.storyStep === 3 && relicCount() === 3) {
       h += npcCard('demang', 'Bendahara Demang',
         'Ledger, Charter, Silk Bond — all in order! The spice monopoly of Temasek is yours to claim.',
         '<button class="btn-gold" data-pact="melurFinale">★ CLAIM THE SPICE MONOPOLY</button>');
@@ -3692,6 +3689,7 @@ function renderLogbook() {
   $('#logShipInfo').textContent = `${cap.fullName} · ${state.shipIdx === 0 ? cap.shipName : curShip().name} · ${captainRank()}`;
   for (const btn of $$('#logTabs .port-tab')) {
     btn.setAttribute('aria-selected', btn.dataset.ltab === logTab ? 'true' : 'false');
+    btn.tabIndex = btn.dataset.ltab === logTab ? 0 : -1;
   }
   const body = $('#logBody');
   if (logTab === 'story') {
@@ -3708,7 +3706,7 @@ function renderLogbook() {
     body.innerHTML = `<div class="fac-card" style="margin-bottom:12px">
       <h3>${ch.ch}</h3>
       <p>${ch.obj}</p>
-      <p style="font-size:17px;color:#9fc0e6">Trades Completed: ${state.tradesDone} · Corsairs Sunk: ${state.piratesSunk} · Ports Visited: ${Object.keys(state.visitedPorts).length}/${PORTS.length}</p>
+      <p style="font-size:17px;color:#9fc0e6">Trades Completed: ${state.tradesDone} · Corsairs Sunk: ${state.piratesSunk} · Ports Visited: ${PORTS.filter(p => state.visitedPorts[p.id]).length}/${PORTS.length}</p>
     </div>${relicRows}`;
   } else if (logTab === 'discoveries') {
     body.innerHTML = DISCOVERIES.map(d => {
@@ -3794,16 +3792,19 @@ function showVictory() {
     <div class="cast-chip"><div><b>DAYS SAILED</b><span>${state.day} Days</span></div></div>
     <div class="cast-chip"><div><b>TREASURY</b><span>${Math.floor(state.gold)} Gold</span></div></div>
     <div class="cast-chip"><div><b>FAME</b><span>${Math.floor(state.fame)}</span></div></div>
-    <div class="cast-chip"><div><b>DISCOVERIES</b><span>${Object.keys(state.discoveries).length}/${DISCOVERIES.length}</span></div></div>
+    <div class="cast-chip"><div><b>DISCOVERIES</b><span>${chartedHere()}/${DISCOVERIES.length}</span></div></div>
   `;
   setMode('victory');
 }
 
+// Reddit's webview (and iPhone browsers) don't allow fullscreen, so hide its controls there.
+const canFullscreen = !!document.fullscreenEnabled;
+for (const id of ['#titleFsBtn', '#fsBtn', '#pauseFsBtn']) $(id).hidden = !canFullscreen;
+
 function toggleFullscreen() {
-  try {
-    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
-    else document.exitFullscreen?.();
-  } catch (_) {}
+  if (!canFullscreen) return;
+  const req = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+  req.catch(() => toast('FULLSCREEN IS NOT AVAILABLE HERE.'));
 }
 
 /* ---------- Populate Title Cast Strip (2x2 Selectable Captains) ---------- */
@@ -3889,6 +3890,8 @@ $('#fireBtn').addEventListener('pointerdown', e => {
   e.stopPropagation();
   fireBroadside(true);
 });
+// Enter on the focused button, or assistive tech, arrives as a click with no pointer press.
+$('#fireBtn').addEventListener('click', e => { if (e.detail === 0) fireBroadside(true); });
 $('#undockBtn').addEventListener('click', undockPort);
 
 $('#portTabs').addEventListener('click', e => {
@@ -3897,6 +3900,20 @@ $('#portTabs').addEventListener('click', e => {
   portTab = b.dataset.tab;
   renderPortView();
 });
+
+// Left and Right move between tabs, as role="tab" promises.
+for (const list of [$('#portTabs'), $('#logTabs')]) {
+  list.addEventListener('keydown', e => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const tabs = [...list.querySelectorAll('[role="tab"]')];
+    const i = tabs.indexOf(document.activeElement);
+    if (i < 0) return;
+    e.preventDefault();
+    const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+    next.focus();
+    next.click();
+  });
+}
 
 $('#portBody').addEventListener('click', e => {
   const tradeBtn = e.target.closest('button[data-trade]');
@@ -3945,6 +3962,7 @@ $('#portBody').addEventListener('click', e => {
     startDialog(SCRIPTS.melurFinale, () => showVictory(), 'victory');
   } else if (act === 'wangBrief') {
     state.storyStep = 1; state.fame += 10;
+    checkStoryAdvance(); // charts inspected before the commission still count
     celebrateBanner('CHRONICLE COMMISSION');
     sfx('fanfare');
     startDialog(SCRIPTS.wangBrief, () => { renderPortView(); syncHUD(); }, 'port');
@@ -4121,7 +4139,8 @@ window.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (k === 'b') { e.preventDefault(); toggleBgm(); return; }
   if (mode === 'dialog') {
-    if (k === ' ' || k === 'enter') { e.preventDefault(); advanceDialog(); }
+    // A focused button (Skip, Next) handles Space and Enter itself.
+    if ((k === ' ' || k === 'enter') && !e.target.closest?.('button')) { e.preventDefault(); advanceDialog(); }
     else if (k === 'escape') { e.preventDefault(); closeDialog(); }
     return;
   }
@@ -4308,10 +4327,12 @@ if (document.modelContext) {
     execute({ portId }) {
       const p = PORTS.find(x => x.id === portId);
       if (!p) return { error: `Port "${portId}" is not on the current chart (${currentRegionId}).`, ports: PORTS.map(x => x.id) };
+      if (mode === 'victory') return { error: 'The voyage is complete. Choose Keep Sailing or New Voyage first.' };
       if (mode === 'title') startNewVoyage();
       if (mode === 'dialog') closeDialog();
       if (mode === 'port') undockPort();
-      if (mode === 'paused') setMode('playing');
+      if (mode === 'paused' || mode === 'logbook') setMode('playing');
+      combatTarget = null; // orbiting an enemy would otherwise win over the course
       waypoint = { x: p.x, y: p.y };
       return { sailingTo: p.name, target: waypoint };
     },

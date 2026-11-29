@@ -20,6 +20,7 @@ import {
 export const maxSaveBytes: number = 64 * 1024
 
 const postTitle = 'Temasek: New Horizons'
+const installPostKey = 'install-post'
 
 type AnyRsp = GetSaveRsp | PostSaveRsp | UiResponse | TriggerResponse | ErrorRsp
 
@@ -83,6 +84,11 @@ async function routePostSave(
 }
 
 async function routeMenuNewPost(): Promise<UiResponse> {
+  // The menu item only shows to moderators, but don't rely on that here.
+  const user = await reddit.getCurrentUser()
+  const perms = await user?.getModPermissionsForSubreddit(context.subredditName)
+  if (!perms?.length)
+    return {showToast: 'Only moderators can create game posts.'}
   const post = await reddit.submitCustomPost({title: postTitle})
   return {
     showToast: {text: 'Game post created.', appearance: 'success'},
@@ -91,7 +97,16 @@ async function routeMenuNewPost(): Promise<UiResponse> {
 }
 
 async function routeAppInstall(): Promise<TriggerResponse> {
-  await reddit.submitCustomPost({title: postTitle})
+  // A redelivered install trigger finds the count above 1 and posts nothing. It expires so a
+  // later reinstall posts again.
+  if ((await redis.incrBy(installPostKey, 1)) > 1) return {}
+  await redis.expire(installPostKey, 600)
+  try {
+    await reddit.submitCustomPost({title: postTitle})
+  } catch (err) {
+    await redis.del(installPostKey)
+    throw err
+  }
   return {}
 }
 
@@ -114,18 +129,29 @@ function parseJson(json: string): unknown {
   }
 }
 
-/** Reads the request body, or resolves undefined when it is over `limit` bytes. */
-async function readBody(
+/**
+ * Reads the request body, or resolves undefined as soon as it is over `limit` bytes, so the
+ * response doesn't wait for the rest of an oversized upload. The rest is discarded.
+ */
+function readBody(
   reqMsg: IncomingMessage,
   limit: number,
 ): Promise<string | undefined> {
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of reqMsg as AsyncIterable<Buffer>) {
-    size += chunk.length
-    if (size <= limit) chunks.push(chunk)
+  if (Number(reqMsg.headers['content-length']) > limit) {
+    reqMsg.resume()
+    return Promise.resolve(undefined)
   }
-  return size > limit ? undefined : `${Buffer.concat(chunks)}`
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    reqMsg.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > limit) resolve(undefined)
+      else chunks.push(chunk)
+    })
+    reqMsg.on('end', () => resolve(`${Buffer.concat(chunks)}`))
+    reqMsg.on('error', reject)
+  })
 }
 
 function writeJson<T extends PartialJsonValue>(
